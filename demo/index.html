@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Dochádzka – ukážka</title>
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icons/icon-192.png">
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+  <!-- ===== Hlavná obrazovka ===== -->
+  <section id="screen-home" class="screen">
+    <header class="topbar">
+      <span class="brand">Dochádzka</span>
+      <button id="btn-settings" class="icon-btn" aria-label="Nastavenia" data-icon="gear"></button>
+    </header>
+
+    <div class="clock" id="clock">--:--:--</div>
+    <div class="date"><span id="date">--.--.--</span> <b id="dayname"></b></div>
+
+    <button id="emp-select" class="select" aria-haspopup="dialog">
+      <span id="emp-name" class="placeholder">Vyberte meno</span>
+      <span class="chev" data-icon="down"></span>
+    </button>
+    <div id="emp-status" class="status" aria-live="polite"></div>
+
+    <div class="actions">
+      <button id="btn-in" class="big in"><span data-icon="in"></span>Príchod</button>
+      <button id="btn-out" class="big out"><span data-icon="out"></span>Odchod</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <button id="btn-overview" class="wide"><span data-icon="list"></span>Prehľad</button>
+  </section>
+
+  <!-- ===== Prehľad: výber mena ===== -->
+  <section id="screen-pick" class="screen">
+    <header class="topbar">
+      <a href="#" class="icon-btn" aria-label="Späť" data-icon="back"></a>
+      <h1>Prehľad – vyberte meno</h1>
+      <span class="icon-btn"></span>
+    </header>
+    <input id="pick-search" class="search" type="search" placeholder="Hľadať meno…" autocomplete="off">
+    <ul id="pick-list" class="emp-list"></ul>
+  </section>
+
+  <!-- ===== Prehľad zamestnanca ===== -->
+  <section id="screen-overview" class="screen">
+    <header class="topbar">
+      <a href="#prehlad" class="icon-btn" aria-label="Späť" data-icon="back"></a>
+      <h1 id="ov-name"></h1>
+      <span class="icon-btn"></span>
+    </header>
+    <div class="month-nav">
+      <button id="ov-prev" class="icon-btn" aria-label="Predchádzajúci mesiac" data-icon="left"></button>
+      <span id="ov-month"></span>
+      <button id="ov-next" class="icon-btn" aria-label="Nasledujúci mesiac" data-icon="right"></button>
+    </div>
+    <div id="ov-body"></div>
+  </section>
+
+  <!-- ===== Nastavenia ===== -->
+  <section id="screen-settings" class="screen">
+    <header class="topbar">
+      <a href="#" class="icon-btn" aria-label="Späť" data-icon="back"></a>
+      <h1>Nastavenia</h1>
+      <span class="icon-btn"></span>
+    </header>
+    <div id="settings-body"></div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="flash" class="flash" aria-live="assertive"></div>
+
+  <script src="demo.js"></script>
+  <script src="../app.js"></script>
+</body>
+</html>

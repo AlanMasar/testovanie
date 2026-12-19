@@ -275,3 +275,23 @@ h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: 
 .flash .f-extra.warn { background: rgba(0,0,0,.22); padding: 10px 14px; border-radius: 12px; font-weight: 600; }
 .flash .f-tap { position: absolute; bottom: calc(env(safe-area-inset-bottom) + 24px); font-size: .9rem; opacity: .75; }
 @keyframes fadein { from { opacity: 0; } }
+
+/* ---------- Dovolenka a PN ---------- */
+:root { --dov: #0e7490; --dov-bg: #cffafe; --pn: #7c3aed; --pn-bg: #ede9fe; }
+.tag.dov { background: var(--dov-bg); color: var(--dov); }
+.tag.pn { background: var(--pn-bg); color: var(--pn); }
+.day-row.abs.dov { border-left-color: var(--dov); }
+.day-row.abs.pn { border-left-color: var(--pn); }
+.abs-card.dov .val { color: var(--dov); }
+.abs-card.pn .val { color: var(--pn); }
+.abs-btn { margin-top: 10px; }
+.abs-btn svg { color: var(--dov); }
+
+.seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 4px; background: var(--line); border-radius: 12px; padding: 4px; margin-bottom: 10px; }
+.seg button { padding: 11px 4px; border-radius: 9px; font-weight: 700; font-size: .9rem; color: var(--muted); min-height: 44px; }
+.seg button[aria-checked="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.seg button.dov[aria-checked="true"] { background: var(--dov); color: #fff; }
+.seg button.pn[aria-checked="true"] { background: var(--pn); color: #fff; }
+.seg button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.inline2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.inline2 .field { margin-top: 0; }

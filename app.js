@@ -4,7 +4,7 @@
 'use strict';
 
 // ====================== Konštanty ======================
-const STORE_KEY = 'dochadzka.v1';
+const STORE_KEY = window.DOCHADZKA_STORE_KEY || 'dochadzka.v1';
 const H = 3600000;                 // 1 hodina v ms
 const MAX_SHIFT = 16 * H;          // otvorený príchod starší ako 16 h = "chýba odchod"
 const RESET_AFTER = 60000;         // po 60 s nečinnosti sa výber mena zruší
@@ -29,29 +29,37 @@ const ICON = {
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>',
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
 };
 
 // ====================== Úložisko ======================
 function emptyDb() {
-  return { version: 1, employees: [], records: [], settings: { pin: '', holidays: DEFAULT_HOLIDAYS.slice() } };
+  return { version: 1, employees: [], records: [], absences: {}, settings: { pin: '', holidays: DEFAULT_HOLIDAYS.slice() } };
 }
 function loadDb() {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
     if (d && Array.isArray(d.employees) && Array.isArray(d.records)) {
-      d.settings = Object.assign(emptyDb().settings, d.settings || {});
-      return d;
+      return normalizeDb(d);
     }
-  } catch (e) { /* poškodené údaje – začneme odznova */ }
+  } catch (e) { /* poškodené alebo nedostupné úložisko */ }
+  // Ukážkové údaje (len v náhľade aplikácie)
+  if (window.DOCHADZKA_SEED) return normalizeDb(JSON.parse(JSON.stringify(window.DOCHADZKA_SEED)));
   return emptyDb();
+}
+function normalizeDb(d) {
+  d.settings = Object.assign(emptyDb().settings, d.settings || {});
+  if (!d.absences || typeof d.absences !== 'object') d.absences = {};
+  return d;
 }
 let db = loadDb();
 function save() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
   } catch (e) {
-    toast('Údaje sa nepodarilo uložiť!', 'err', 6000);
+    if (!save.warned) toast('Údaje sa nepodarilo uložiť do telefónu!', 'err', 6000);
+    save.warned = true;
   }
 }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -80,6 +88,12 @@ function longDur(ms) {
   let s = h ? `${h} h` : '';
   if (m || !h) s += (s ? ' ' : '') + `${m} min`;
   return (neg ? '−' : '') + s;
+}
+const fmtNum = n => String(Math.round(n * 10) / 10).replace('.', ',');
+/** 1 deň, 2 dni, 5 dní, 0,5 dňa */
+function fmtDays(n) {
+  if (n % 1) return fmtNum(n) + ' dňa';
+  return n + (n === 1 ? ' deň' : n >= 2 && n <= 4 ? ' dni' : ' dní');
 }
 const fmtHours = h => (Math.round(h * 100) / 100).toString().replace('.', ',');
 
@@ -143,6 +157,40 @@ function workedInMonth(empId, y, m, now = Date.now()) {
     .reduce((s, r) => s + recDur(r, now), 0);
 }
 const hoursPerDay = emp => Number(emp.hoursPerDay) || 8;
+const vacationDays = emp => (emp.vacationDays != null && emp.vacationDays !== '' ? Number(emp.vacationDays) : 25);
+
+// Dovolenka a PN: ukladajú sa po dňoch, započítavajú sa len pracovné dni a znižujú mesačný fond.
+const ABS = {
+  dov: { label: 'Dovolenka', short: 'Dovolenka', days: 1, cls: 'dov' },
+  dov2: { label: 'Dovolenka – pol dňa', short: '½ dovolenky', days: 0.5, cls: 'dov' },
+  pn: { label: 'PN (práceneschopnosť)', short: 'PN', days: 1, cls: 'pn' },
+};
+const absKey = (empId, key) => empId + '|' + key;
+const absOf = (empId, key) => { const t = db.absences[absKey(empId, key)]; return ABS[t] ? t : null; };
+function setAbs(empId, key, type) {
+  if (type && ABS[type]) db.absences[absKey(empId, key)] = type;
+  else delete db.absences[absKey(empId, key)];
+}
+function absCount(empId, dates) {
+  const r = { dov: 0, pn: 0, days: 0 };
+  for (const date of dates) {
+    if (!isWorkday(date)) continue;
+    const t = absOf(empId, dayKey(date));
+    if (!t) continue;
+    if (t === 'pn') r.pn += ABS[t].days; else r.dov += ABS[t].days;
+    r.days += ABS[t].days;
+  }
+  return r;
+}
+function absInMonth(empId, y, m, upto = 99) {
+  const dates = [];
+  for (let d = 1; d <= Math.min(daysInMonth(y, m), upto); d++) dates.push(new Date(y, m, d));
+  return absCount(empId, dates);
+}
+function absInYear(empId, y) {
+  const prefix = empId + '|' + y + '-';
+  return absCount(empId, Object.keys(db.absences).filter(k => k.startsWith(prefix)).map(k => parseKey(k.slice(empId.length + 1))));
+}
 
 // ====================== Pomocné UI ======================
 const $ = (s, el = document) => el.querySelector(s);
@@ -272,6 +320,7 @@ function renderHome() {
   let html = '';
   if (act) html += `<div class="line"><span class="dot on"></span>V práci od ${hm(act.in)}${keyOf(act.in) !== todayKey() ? ' (' + dmShort(new Date(act.in)) + ')' : ''}</div>`;
   else if (today.length) html += `<div class="line"><span class="dot"></span>Dnes odchod o ${hm(today[today.length - 1].out)} · odpracované ${longDur(workedOnDay(emp.id, todayKey(), now))}</div>`;
+  else if (absOf(emp.id, todayKey()) && isWorkday(new Date())) html += `<div class="line"><span class="dot"></span>Dnes: ${ABS[absOf(emp.id, todayKey())].label}</div>`;
   else html += `<div class="line"><span class="dot"></span>Dnes zatiaľ bez záznamu</div>`;
   if (miss.length) html += `<div class="line warn">⚠ Chýba odchod: ${miss.map(r => dmShort(new Date(r.in))).join(', ')} – opravte v Prehľade</div>`;
   st.innerHTML = html;
@@ -341,7 +390,7 @@ let ovMonth = null; // {y, m}
 
 function openOverview(id) {
   const emp = empById(id);
-  if (!emp) { location.hash = '#/prehlad'; return; }
+  if (!emp) { location.hash = '#prehlad'; return; }
   if (ovEmp !== id || !ovMonth) { const t = new Date(); ovMonth = { y: t.getFullYear(), m: t.getMonth() }; }
   ovEmp = id;
   renderOverview();
@@ -354,38 +403,53 @@ function renderOverview() {
   const t = new Date(now);
   const { y, m } = ovMonth;
   const isCur = y === t.getFullYear() && m === t.getMonth();
+  const isFuture = new Date(y, m, 1) > t;
   const hpd = hoursPerDay(emp);
 
   $('#ov-name').textContent = emp.name;
   $('#ov-month').textContent = `${MONTHS[m]} ${y}`;
-  $('#ov-next').disabled = isCur || new Date(y, m + 1, 1) > t;
+  $('#ov-next').disabled = new Date(y, m + 1, 1) > new Date(t.getFullYear() + 1, t.getMonth(), 1);
 
   const worked = workedInMonth(emp.id, y, m, now);
   const wd = workdaysInMonth(y, m);
-  const fund = wd * hpd * H;
+  const abs = absInMonth(emp.id, y, m);
+  const fund = Math.max(0, wd - abs.days) * hpd * H;
   const remain = fund - worked;
   const pct = fund ? Math.min(100, worked / fund * 100) : 0;
+  const yearAbs = absInYear(emp.id, y);
+  const ent = vacationDays(emp);
 
   let html = '<div class="cards">';
   if (isCur) {
     const act = activeRecord(emp.id, now);
     const todayW = workedOnDay(emp.id, todayKey(), now);
+    const todayAbs = isWorkday(t) && absOf(emp.id, todayKey());
     html += `<div class="card today full"><div class="lbl">Dnes · ${DAYS[t.getDay()]} ${dmShort(t)}</div>
       <div class="val">${longDur(todayW)}</div>
-      <div class="note">${act ? 'V práci od ' + hm(act.in) + ' – čas sa priebežne pripočítava' : isWorkday(t) ? 'Denný fond: ' + fmtHours(hpd) + ' h' : 'Dnes je deň voľna'}</div></div>`;
+      <div class="note">${act ? 'V práci od ' + hm(act.in) + ' – čas sa priebežne pripočítava'
+        : todayAbs ? 'Dnes: ' + ABS[todayAbs].label
+        : isWorkday(t) ? 'Denný fond: ' + fmtHours(hpd) + ' h' : 'Dnes je deň voľna'}</div></div>`;
   }
+  const minus = [abs.dov ? `− ${fmtDays(abs.dov)} dovolenky` : '', abs.pn ? `− ${fmtDays(abs.pn)} PN` : ''].filter(Boolean).join(' ');
   html += `<div class="card"><div class="lbl">Odpracované</div><div class="val">${hmDur(worked)}</div><div class="note">za ${MONTHS[m]}</div></div>
-    <div class="card"><div class="lbl">Fond mesiaca</div><div class="val">${hmDur(fund)}</div><div class="note">${wd} prac. dní × ${fmtHours(hpd)} h</div></div>
+    <div class="card"><div class="lbl">Fond mesiaca</div><div class="val">${hmDur(fund)}</div><div class="note">${wd} prac. dní × ${fmtHours(hpd)} h${minus ? ' ' + minus : ''}</div></div>
     <div class="card full ${remain > 0 ? 'bad' : 'good'}">
       <div class="lbl">${remain > 0 ? 'Chýba do fondu' : 'Fond splnený – nadčas'}</div>
       <div class="val">${remain > 0 ? longDur(remain) : longDur(-remain)}</div>
       <div class="progress"><div style="width:${pct.toFixed(1)}%"></div></div>`;
   if (isCur) {
-    const fundToDate = workdaysInMonth(y, m, t.getDate()) * hpd * H;
+    const absToDate = absInMonth(emp.id, y, m, t.getDate());
+    const fundToDate = Math.max(0, workdaysInMonth(y, m, t.getDate()) - absToDate.days) * hpd * H;
     const diff = worked - fundToDate;
     html += `<div class="note" style="margin-top:8px">K dnešku (vrátane) mal byť fond ${hmDur(fundToDate)} h → ${diff >= 0 ? 'náskok' : 'manko'} ${longDur(Math.abs(diff))}</div>`;
   }
-  html += '</div></div>';
+  html += `</div>
+    <div class="card abs-card dov"><div class="lbl">Dovolenka</div><div class="val">${fmtDays(abs.dov)}</div>
+      <div class="note">v roku ${y}: ${fmtNum(yearAbs.dov)} z ${fmtNum(ent)} dní · zostáva ${fmtNum(ent - yearAbs.dov)}</div></div>
+    <div class="card abs-card pn"><div class="lbl">PN</div><div class="val">${fmtDays(abs.pn)}</div>
+      <div class="note">v roku ${y}: ${fmtDays(yearAbs.pn)}</div></div>
+  </div>
+  <button class="btn block abs-btn" id="ov-abs">${ICON.sun} Zadať dovolenku / PN</button>`;
 
   // Chýbajúce odchody (zo všetkých mesiacov)
   const miss = missingRecords(emp.id, now);
@@ -397,35 +461,106 @@ function renderOverview() {
       </ul></div>`;
   }
 
-  // Zoznam dní (najnovšie hore)
+  // Zoznam dní (najnovšie hore). Budúce dni sa zobrazia, len ak majú naplánovanú dovolenku/PN.
   html += '<h3>Dni v mesiaci · ťuknutím upravíte</h3><div class="days">';
-  const lastDay = isCur ? t.getDate() : daysInMonth(y, m);
   const recs = recsOf(emp.id);
-  for (let d = lastDay; d >= 1; d--) {
+  let shown = 0;
+  for (let d = daysInMonth(y, m); d >= 1; d--) {
     const date = new Date(y, m, d);
     const key = dayKey(date);
+    const future = key > todayKey();
+    const off = !isWorkday(date);
+    const absT = off ? null : absOf(emp.id, key);
+    if (future && !absT) continue;
+    shown++;
     const dayRecs = recs.filter(r => keyOf(r.in) === key);
     const hol = holidayName(date);
-    const off = !isWorkday(date);
     const missing = dayRecs.some(r => r.out == null && now - r.in >= MAX_SHIFT);
-    const live = dayRecs.some(r => r.out == null && now - r.in < MAX_SHIFT);
     const edited = dayRecs.some(r => r.edited);
     const sum = dayRecs.reduce((s, r) => s + recDur(r, now), 0);
-    const sess = dayRecs.length
-      ? dayRecs.map(r => `${hm(r.in)} – ${r.out != null ? hm(r.out) + (keyOf(r.out) !== key ? '<sup>+1</sup>' : '') : (now - r.in < MAX_SHIFT ? '<span class="tag live">teraz</span>' : '<em>chýba</em>')}`).join('<br>')
-      : `<span class="none">${off ? (hol || 'víkend') : (key === todayKey() ? 'zatiaľ bez záznamu' : 'bez záznamu')}</span>`;
-    const cls = ['day-row', off ? 'off' : '', missing ? 'miss' : '', key === todayKey() ? 'today' : ''].join(' ');
+    const absTag = absT ? `<span class="tag ${ABS[absT].cls}">${ABS[absT].short}</span>` : '';
+    let sess = dayRecs.map(r => `${hm(r.in)} – ${r.out != null ? hm(r.out) + (keyOf(r.out) !== key ? '<sup>+1</sup>' : '') : (now - r.in < MAX_SHIFT ? '<span class="tag live">teraz</span>' : '<em>chýba</em>')}`).join('<br>');
+    if (!dayRecs.length) {
+      sess = absTag ? absTag + (future ? ' <span class="none">naplánované</span>' : '')
+        : `<span class="none">${off ? (hol || 'víkend') : (key === todayKey() ? 'zatiaľ bez záznamu' : 'bez záznamu')}</span>`;
+    } else if (absTag) sess += ' ' + absTag;
+    const cls = ['day-row', off ? 'off' : '', absT ? 'abs ' + ABS[absT].cls : '', missing ? 'miss' : '', key === todayKey() ? 'today' : ''].join(' ');
     html += `<button class="${cls}" data-day="${key}">
       <div class="d"><b>${DAYS_SHORT[date.getDay()]}</b><span>${d}.${m + 1}.</span></div>
       <div class="sess">${sess}${edited ? ' <span class="tag edit">ručne</span>' : ''}${hol && dayRecs.length ? ` <span class="tag hol">${esc(hol)}</span>` : ''}</div>
       <div class="h">${dayRecs.length ? hmDur(sum) : ''}</div></button>`;
   }
-  if (lastDay < 1) html += '<div class="empty">Žiadne dni.</div>';
+  if (!shown) html += `<div class="empty">${isFuture ? 'V tomto mesiaci zatiaľ nie je naplánovaná dovolenka ani PN.' : 'Žiadne dni.'}</div>`;
   html += '</div>';
 
   const body = $('#ov-body');
   body.innerHTML = html;
   $$('[data-day]', body).forEach(b => b.addEventListener('click', () => editDay(emp, b.dataset.day, null, renderOverview)));
+  $('#ov-abs', body).addEventListener('click', () => absRange(emp, renderOverview));
+}
+
+// ====================== Dovolenka / PN na viac dní ======================
+function absRange(emp, after) {
+  const t = todayKey();
+  const s = sheet(`
+    <div class="sheet-head">
+      <div><h2>Dovolenka / PN</h2><div class="sub">${esc(emp.name)}</div></div>
+      <button class="icon-btn" data-close aria-label="Zavrieť" data-icon="x"></button>
+    </div>
+    <div class="panel">
+      ${absSeg(Object.keys(ABS)[0], true)}
+      <div class="inline2">
+        <label class="field"><span>Od</span><input type="date" class="r-from" value="${t}"></label>
+        <label class="field"><span>Do (vrátane)</span><input type="date" class="r-to" value="${t}"></label>
+      </div>
+      <p class="muted r-info"></p>
+    </div>
+    <div class="err"></div>
+    <div class="btn-row"><button class="btn" data-close>Zrušiť</button><button class="btn primary" data-save>Uložiť</button></div>`);
+  const getType = bindSeg(s.el);
+  const from = $('.r-from', s.el), to = $('.r-to', s.el), info = $('.r-info', s.el), err = $('.err', s.el);
+  const range = () => {
+    let a = from.value, b = to.value;
+    if (!a || !b) return null;
+    if (b < a) [a, b] = [b, a];
+    const days = [];
+    for (const d = parseKey(a); dayKey(d) <= b && days.length <= 260; d.setDate(d.getDate() + 1)) {
+      if (isWorkday(d)) days.push(dayKey(d));
+    }
+    return days;
+  };
+  const upd = () => {
+    const days = range();
+    info.textContent = days ? `Pracovných dní v rozsahu: ${days.length} (víkendy a sviatky sa preskočia).` : '';
+  };
+  from.addEventListener('change', () => { if (!to.value || to.value < from.value) to.value = from.value; upd(); });
+  to.addEventListener('change', upd);
+  upd();
+  $('[data-save]', s.el).addEventListener('click', () => {
+    const days = range();
+    const type = getType();
+    if (!days) { err.textContent = 'Vyberte dátumy od – do.'; return; }
+    if (!days.length) { err.textContent = 'V tomto rozsahu nie je žiadny pracovný deň.'; return; }
+    if (days.length > 260) { err.textContent = 'Rozsah je príliš dlhý.'; return; }
+    days.forEach(k => setAbs(emp.id, k, type));
+    save();
+    s.close();
+    toast(type ? `Zapísané: ${ABS[type].short} – ${fmtDays(days.length)}` : `Zrušené pre ${fmtDays(days.length)}`, 'ok');
+    if (after) after();
+  });
+}
+
+/** Prepínač typu dňa. withClear = tlačidlo "Zrušiť" (rozsah), inak "Práca" (jeden deň). */
+function absSeg(current, withClear) {
+  const opts = (withClear ? [] : [['', 'Práca']]).concat(Object.keys(ABS).map(k => [k, ABS[k].short]));
+  if (withClear) opts.push(['', 'Zrušiť']);
+  return `<div class="seg" role="radiogroup" aria-label="Typ dňa">${opts.map(([k, l]) =>
+    `<button type="button" role="radio" data-type="${k}" class="${k ? ABS[k].cls : 'work'}" aria-checked="${k === (current || '')}">${l}</button>`).join('')}</div>`;
+}
+function bindSeg(root) {
+  const btns = $$('.seg button', root);
+  btns.forEach(b => b.addEventListener('click', () => btns.forEach(x => x.setAttribute('aria-checked', String(x === b)))));
+  return () => { const b = btns.find(x => x.getAttribute('aria-checked') === 'true'); return b ? b.dataset.type : ''; };
 }
 
 function shiftMonth(delta) {
@@ -444,17 +579,20 @@ function editDay(emp, key, prefill, after) {
   if (!rows.length) rows.push({ in: '', out: '' });
 
   const hol = holidayName(date);
+  const workday = isWorkday(date);
   const s = sheet(`
     <div class="sheet-head">
       <div><h2>${DAYS[date.getDay()]} ${dmy(date)}</h2><div class="sub">${esc(emp.name)}${hol ? ' · ' + esc(hol) : ''}</div></div>
       <button class="icon-btn" data-close aria-label="Zavrieť" data-icon="x"></button>
     </div>
+    ${workday ? absSeg(absOf(emp.id, key), false) : ''}
     <div class="sess-edit"></div>
     <button class="add-sess">${ICON.plus} Pridať príchod / odchod</button>
     <div class="hint">Ak je odchod skôr ako príchod, počíta sa do nasledujúceho dňa (nočná zmena). Ručne upravené dni sa v prehľade označia.</div>
     <div class="err"></div>
     <div class="btn-row"><button class="btn" data-close>Zrušiť</button><button class="btn primary" data-save>Uložiť</button></div>`);
   const list = $('.sess-edit', s.el);
+  const getType = workday ? bindSeg(s.el) : () => null;
 
   function addRow(r) {
     const row = document.createElement('div');
@@ -510,6 +648,7 @@ function editDay(emp, key, prefill, after) {
       if (clash) { err.textContent = `Záznam sa prekrýva so záznamom z ${dmShort(new Date(clash.in))} (${hm(clash.in)}).`; return; }
     }
     db.records = db.records.filter(r => !(r.empId === emp.id && keyOf(r.in) === key)).concat(out);
+    if (workday) setAbs(emp.id, key, getType());
     save();
     s.close();
     const stillMissing = out.some(r => r.out == null && now - r.in >= MAX_SHIFT);
@@ -544,7 +683,7 @@ function askPin() {
 async function openSettings() {
   if (db.settings.pin && !settingsUnlocked) {
     const ok = await askPin();
-    if (!ok) { location.hash = '#/'; return; }
+    if (!ok) { location.hash = ''; return; }
     settingsUnlocked = true;
   }
   renderSettings();
@@ -557,7 +696,7 @@ function renderSettings() {
   body.innerHTML = `
     <h3>Zamestnanci (${emps.length})</h3>
     <div class="panel">
-      <ul class="set-list">${emps.map(e => `<li><span class="nm">${esc(e.name)}</span><span class="meta">${fmtHours(hoursPerDay(e))} h/deň</span>
+      <ul class="set-list">${emps.map(e => `<li><span class="nm">${esc(e.name)}</span><span class="meta">${fmtHours(hoursPerDay(e))} h/deň · dov. ${fmtNum(vacationDays(e))} d</span>
         <button class="icon-btn" data-edit="${e.id}" aria-label="Upraviť">${ICON.edit}</button></li>`).join('') || '<li class="muted">Zatiaľ nikto.</li>'}</ul>
     </div>
     <div class="panel">
@@ -566,7 +705,7 @@ function renderSettings() {
         <label class="field" style="margin-top:0"><span>Hodín/deň</span><input id="new-hpd" type="number" inputmode="decimal" min="0.5" max="24" step="0.5" value="8"></label>
       </div>
       <div class="stack"><button class="btn primary" id="add-emp">${ICON.plus} Pridať zamestnanca</button></div>
-      <p class="muted">Hodiny/deň určujú mesačný fond (pracovné dni × hodiny). Pri skrátenom úväzku zadajte napr. 4 alebo 6.</p>
+      <p class="muted">Hodiny/deň určujú mesačný fond (pracovné dni × hodiny). Pri skrátenom úväzku zadajte napr. 4 alebo 6. Nárok na dovolenku (predvolene 25 dní) zmeníte cez ikonu úpravy.</p>
     </div>
 
     <h3>Export pre mzdy</h3>
@@ -605,7 +744,7 @@ function renderSettings() {
     if (!name) { toast('Zadajte meno', 'warn'); $('#new-name').focus(); return; }
     if (db.employees.some(e => norm(e.name) === norm(name))) { toast('Zamestnanec s týmto menom už existuje', 'warn'); return; }
     if (!(hpd > 0 && hpd <= 24)) { toast('Neplatný počet hodín', 'warn'); return; }
-    db.employees.push({ id: uid(), name, hoursPerDay: hpd });
+    db.employees.push({ id: uid(), name, hoursPerDay: hpd, vacationDays: 25 });
     save();
     toast(`Pridaný: ${name}`, 'ok');
     renderSettings();
@@ -648,8 +787,7 @@ function renderSettings() {
       if (!Array.isArray(data.employees) || !Array.isArray(data.records)) throw new Error();
       const ok = await confirmSheet(`Obnoviť zálohu? Obsahuje ${data.employees.length} zamestnancov a ${data.records.length} záznamov.<br><b>Súčasné údaje v telefóne sa nahradia.</b>`, { ok: 'Obnoviť', danger: true });
       if (!ok) return;
-      data.settings = Object.assign(emptyDb().settings, data.settings || {});
-      db = data; holidayCache = {}; save();
+      db = normalizeDb(data); holidayCache = {}; save();
       toast('Záloha obnovená', 'ok'); renderSettings();
     } catch (err) {
       toast('Súbor nie je platná záloha', 'err');
@@ -665,6 +803,7 @@ function editEmployee(emp) {
     <div class="panel">
       <label class="field"><span>Meno a priezvisko</span><input class="e-name" type="text" value="${esc(emp.name)}"></label>
       <label class="field"><span>Hodín/deň (fond)</span><input class="e-hpd" type="number" inputmode="decimal" min="0.5" max="24" step="0.5" value="${hoursPerDay(emp)}"></label>
+      <label class="field"><span>Nárok na dovolenku (dní/rok)</span><input class="e-vac" type="number" inputmode="decimal" min="0" max="60" step="0.5" value="${vacationDays(emp)}"></label>
     </div>
     <div class="btn-row"><button class="btn danger" data-del>${ICON.trash} Odstrániť</button><button class="btn primary" data-ok>Uložiť</button></div>`);
   $('[data-ok]', s.el).addEventListener('click', () => {
@@ -673,7 +812,9 @@ function editEmployee(emp) {
     if (!name) return toast('Zadajte meno', 'warn');
     if (db.employees.some(e => e.id !== emp.id && norm(e.name) === norm(name))) return toast('Toto meno už existuje', 'warn');
     if (!(hpd > 0 && hpd <= 24)) return toast('Neplatný počet hodín', 'warn');
-    emp.name = name; emp.hoursPerDay = hpd; save();
+    const vac = parseFloat(String($('.e-vac', s.el).value).replace(',', '.'));
+    if (!(vac >= 0 && vac <= 60)) return toast('Neplatný nárok na dovolenku', 'warn');
+    emp.name = name; emp.hoursPerDay = hpd; emp.vacationDays = vac; save();
     s.close(); toast('Uložené', 'ok'); renderSettings();
   });
   $('[data-del]', s.el).addEventListener('click', async () => {
@@ -682,6 +823,7 @@ function editEmployee(emp) {
     if (!ok) return;
     db.employees = db.employees.filter(e => e.id !== emp.id);
     db.records = db.records.filter(r => r.empId !== emp.id);
+    Object.keys(db.absences).filter(k => k.startsWith(emp.id + '|')).forEach(k => delete db.absences[k]);
     if (selected === emp.id) selected = null;
     save(); toast('Odstránené', 'ok'); renderSettings();
   });
@@ -694,22 +836,28 @@ function exportCsv(y, m) {
   const wd = workdaysInMonth(y, m);
   lines.push(`Dochádzka ${MONTHS[m]} ${y};Pracovných dní: ${wd}`);
   lines.push('');
-  lines.push(['Meno', 'Odpracované (h)', 'Fond (h)', 'Rozdiel (h)', 'Dni s chýbajúcim odchodom', 'Ručne upravené záznamy'].join(';'));
+  lines.push(['Meno', 'Odpracované (h)', 'Fond (h)', 'Rozdiel (h)', 'Dovolenka (dni)', 'PN (dni)', 'Dni s chýbajúcim odchodom', 'Ručne upravené záznamy'].join(';'));
   const emps = sortedEmployees();
   for (const e of emps) {
     const recs = recsOf(e.id).filter(r => { const d = new Date(r.in); return d.getFullYear() === y && d.getMonth() === m; });
     const worked = recs.reduce((s, r) => s + recDur(r, now), 0) / H;
-    const fund = wd * hoursPerDay(e);
+    const abs = absInMonth(e.id, y, m);
+    const fund = Math.max(0, wd - abs.days) * hoursPerDay(e);
     const miss = recs.filter(r => r.out == null && now - r.in >= MAX_SHIFT).map(r => dmShort(new Date(r.in))).join(' ');
-    lines.push([q(e.name), fmtHours(worked), fmtHours(fund), fmtHours(worked - fund), q(miss), recs.filter(r => r.edited).length].join(';'));
+    lines.push([q(e.name), fmtHours(worked), fmtHours(fund), fmtHours(worked - fund), fmtNum(abs.dov), fmtNum(abs.pn), q(miss), recs.filter(r => r.edited).length].join(';'));
   }
   lines.push('');
-  lines.push(['Meno', 'Dátum', 'Deň', 'Príchod', 'Odchod', 'Hodiny', 'Ručne upravené'].join(';'));
+  lines.push(['Meno', 'Dátum', 'Deň', 'Príchod', 'Odchod', 'Hodiny', 'Neprítomnosť', 'Ručne upravené'].join(';'));
   for (const e of emps) {
-    const recs = recsOf(e.id).filter(r => { const d = new Date(r.in); return d.getFullYear() === y && d.getMonth() === m; });
-    for (const r of recs) {
-      const d = new Date(r.in);
-      lines.push([q(e.name), dmy(d), DAYS[d.getDay()], hm(r.in), r.out != null ? hm(r.out) : 'CHÝBA', fmtHours(recDur(r, now) / H), r.edited ? 'áno' : ''].join(';'));
+    const recs = recsOf(e.id);
+    for (let day = 1; day <= daysInMonth(y, m); day++) {
+      const d = new Date(y, m, day), key = dayKey(d);
+      const absT = isWorkday(d) ? absOf(e.id, key) : null;
+      const dayRecs = recs.filter(r => keyOf(r.in) === key);
+      const absTxt = absT ? ABS[absT].label : '';
+      if (!dayRecs.length && absT) lines.push([q(e.name), dmy(d), DAYS[d.getDay()], '', '', '', absTxt, ''].join(';'));
+      dayRecs.forEach((r, i) => lines.push([q(e.name), dmy(d), DAYS[d.getDay()], hm(r.in), r.out != null ? hm(r.out) : 'CHÝBA',
+        fmtHours(recDur(r, now) / H), i === 0 ? absTxt : '', r.edited ? 'áno' : ''].join(';')));
     }
   }
   download(`dochadzka-${y}-${pad(m + 1)}.csv`, '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
@@ -722,9 +870,10 @@ function show(id) {
 }
 function route() {
   closeAllSheets();
-  const [page, id] = location.hash.replace(/^#\/?/, '').split('/');
+  const h = location.hash.replace(/^#\/?/, '');
+  const page = h.startsWith('zamestnanec-') ? 'zamestnanec' : h;
   if (page !== 'nastavenia') settingsUnlocked = false;
-  if (page === 'prehlad' && id) { show('screen-overview'); openOverview(decodeURIComponent(id)); }
+  if (page === 'zamestnanec') { show('screen-overview'); openOverview(h.slice('zamestnanec-'.length)); }
   else if (page === 'prehlad') { show('screen-pick'); renderPick(); }
   else if (page === 'nastavenia') { show('screen-settings'); $('#settings-body').innerHTML = ''; openSettings(); }
   else { show('screen-home'); renderHome(); }
@@ -742,13 +891,13 @@ function init() {
   });
   $('#btn-in').addEventListener('click', doArrival);
   $('#btn-out').addEventListener('click', doDeparture);
-  $('#btn-overview').addEventListener('click', () => { location.hash = '#/prehlad'; });
-  $('#btn-settings').addEventListener('click', () => { location.hash = '#/nastavenia'; });
+  $('#btn-overview').addEventListener('click', () => { location.hash = '#prehlad'; });
+  $('#btn-settings').addEventListener('click', () => { location.hash = '#nastavenia'; });
   $('#flash').addEventListener('click', () => { $('#flash').className = 'flash'; });
 
   $('#pick-list').addEventListener('click', e => {
     const b = e.target.closest('[data-id]');
-    if (b) location.hash = '#/prehlad/' + encodeURIComponent(b.dataset.id);
+    if (b) location.hash = '#zamestnanec-' + b.dataset.id;
   });
   $('#pick-search').addEventListener('input', e => filterList($('#screen-pick'), e.target.value));
   $('#ov-prev').addEventListener('click', () => shiftMonth(-1));
@@ -767,7 +916,7 @@ function init() {
   route();
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    try { navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* nepodporované */ }
   }
 }
 init();
