@@ -26,6 +26,17 @@ Jednoduchá webová aplikácia na zaznamenávanie príchodov a odchodov na jedno
 - V jeden deň môže byť viac príchodov a odchodov (napr. odchod na obed).
 - Ak je pri úprave odchod skôr ako príchod, počíta sa do nasledujúceho dňa (nočná zmena).
 
+## Zaokrúhľovanie na štvrťhodiny
+
+Hodiny sa počítajú po 15 minútach (0,25 h), napr. 6,25 h, 7 h, 7,75 h.
+
+- **Príchod:** do 5 minút po celej štvrťhodine sa zaokrúhli nadol, inak nahor na ďalšiu štvrťhodinu.
+  Napr. 7:02 → 7:00, 7:05 → 7:00, 7:06 → 7:15.
+- **Odchod:** vždy nadol na celú štvrťhodinu. Napr. 15:44 → 15:30, 15:58 → 15:45.
+- Ukladá sa skutočný čas; v prehľade sa zobrazuje započítaný čas a pod ním skutočný („skutočne 7:06 – 15:44“).
+- Toleranciu príchodu aj odchodu (0 – 14 min) a vypnutie zaokrúhľovania nájdete v Nastaveniach.
+  Zmena platí spätne pre všetky záznamy, lebo skutočné časy zostávajú uložené.
+
 ## Kde sú údaje
 
 Všetko sa ukladá **len v prehliadači telefónu** (localStorage) – netreba server ani databázu.

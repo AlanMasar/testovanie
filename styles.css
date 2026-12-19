@@ -295,3 +295,11 @@ h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: 
 .seg button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 .inline2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .inline2 .field { margin-top: 0; }
+
+/* ---------- Zaokrúhľovanie ---------- */
+.day-row .sess .raw { display: block; font-size: .76rem; color: var(--muted); }
+.sess-row .calc { grid-column: 1 / -1; font-size: .85rem; font-weight: 600; color: var(--blue); min-height: 1.1em; }
+.sess-row .calc:empty { display: none; }
+.check { display: flex; align-items: center; gap: 10px; font-weight: 600; min-height: 44px; }
+.check input { width: 22px; height: 22px; accent-color: var(--ink); }
+.flash .f-real { font-size: 1rem; opacity: .9; margin-top: -4px; }
