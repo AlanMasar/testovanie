@@ -35,7 +35,7 @@ const ICON = {
 
 // ====================== Úložisko ======================
 function emptyDb() {
-  return { version: 1, employees: [], records: [], absences: {}, settings: { pin: '', holidays: DEFAULT_HOLIDAYS.slice(), round: { on: true, tolIn: 5, tolOut: 0 } } };
+  return { version: 1, employees: [], records: [], absences: {}, settings: { pin: '', holidays: DEFAULT_HOLIDAYS.slice(), round: { on: true, tolIn: 5, tolOut: 5, v: 2 } } };
 }
 function loadDb() {
   try {
@@ -50,7 +50,10 @@ function loadDb() {
 }
 function normalizeDb(d) {
   d.settings = Object.assign(emptyDb().settings, d.settings || {});
-  d.settings.round = Object.assign(emptyDb().settings.round, d.settings.round || {});
+  const r = d.settings.round;
+  // Staršie údaje mali odchod vždy nadol (tolerancia 0) – nové pravidlo je tolerancia 5 min
+  if (r && !r.v) { if (!r.tolOut) r.tolOut = 5; r.v = 2; }
+  d.settings.round = Object.assign(emptyDb().settings.round, r || {});
   if (!d.absences || typeof d.absences !== 'object') d.absences = {};
   return d;
 }
@@ -87,8 +90,9 @@ const longDur = hmDur;
 // ====================== Zaokrúhľovanie na štvrťhodiny ======================
 // Príchod: do tolerancie (predvolene 5 min) po celej štvrťhodine sa zaokrúhli nadol (7:02 → 7:00),
 // neskôr nahor na ďalšiu štvrťhodinu (7:06 → 7:15).
-// Odchod: zaokrúhli sa nadol na celú štvrťhodinu (15:44 → 15:30); voliteľná tolerancia pred štvrťhodinou nahor.
-const roundCfg = () => db.settings.round || { on: true, tolIn: 5, tolOut: 0 };
+// Odchod: do tolerancie (predvolene 5 min) pred celou štvrťhodinou sa zaokrúhli nahor (15:55 → 16:00),
+// inak nadol na predchádzajúcu štvrťhodinu (15:54 → 15:45).
+const roundCfg = () => db.settings.round || { on: true, tolIn: 5, tolOut: 5 };
 function roundIn(ms) {
   const c = roundCfg();
   if (!c.on) return ms;
@@ -836,7 +840,7 @@ function renderSettings() {
   $('#rnd-save').addEventListener('click', () => {
     const ti = parseInt($('#rnd-in').value, 10), to = parseInt($('#rnd-out').value, 10);
     if (!(ti >= 0 && ti <= 14) || !(to >= 0 && to <= 14)) return toast('Tolerancia musí byť 0 – 14 minút', 'warn');
-    db.settings.round = { on: $('#rnd-on').checked, tolIn: ti, tolOut: to };
+    db.settings.round = { on: $('#rnd-on').checked, tolIn: ti, tolOut: to, v: 2 };
     save(); toast('Zaokrúhľovanie uložené', 'ok'); renderSettings();
   });
 
